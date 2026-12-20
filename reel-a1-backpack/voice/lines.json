@@ -1,0 +1,7 @@
+[
+ {"id":"v1","text":"Claude getting slow?","voice":"am_michael","speed":1.0},
+ {"id":"v2","text":"Every message carries the whole chat.","voice":"am_michael","speed":1.05},
+ {"id":"v3","text":"Old tasks, old files, all of it.","voice":"am_michael","speed":1.05},
+ {"id":"v4","text":"Switching tasks? Type slash clear.","voice":"am_michael","speed":1.0},
+ {"id":"v5","text":"Same project, empty backpack, full speed.","voice":"am_michael","speed":1.0}
+]

@@ -1,0 +1,19 @@
+1
+00:00:00,120 --> 00:00:02,000
+Claude getting slow?
+
+2
+00:00:02,000 --> 00:00:04,540
+Every message carries the whole chat.
+
+3
+00:00:04,550 --> 00:00:07,020
+Old tasks, old files, all of it.
+
+4
+00:00:07,030 --> 00:00:09,950
+Switching tasks? Type /clear.
+
+5
+00:00:10,080 --> 00:00:13,500
+Same project, empty backpack, full speed.

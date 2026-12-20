@@ -1,0 +1,18 @@
+A1 "The backpack" — third-party assets in this reel
+
+Fonts
+- Inter, by Rasmus Andersson and contributors. SIL Open Font License 1.1. Source: github.com/google/fonts/tree/main/ofl/inter (licence in fonts/OFL-Inter.txt)
+- JetBrains Mono, by JetBrains. SIL Open Font License 1.1. Source: github.com/google/fonts/tree/main/ofl/jetbrainsmono (licence in fonts/OFL-JetBrainsMono.txt)
+
+Voice
+- Generated with Kokoro-82M (voice "am_michael"), published by hexgrad under Apache 2.0 (huggingface.co/hexgrad/Kokoro-82M); ONNX export from the kokoro-onnx model-files-v1.0 release (runtime MIT). The narration is synthetic.
+
+Music and sound effects
+- Original, synthesised in code for this reel (mix.py). No samples or recordings.
+
+Look
+- Boil effect after the user's own "boil-loop-icons" skill (displacement filters, three drawings on twos).
+- Bit, the pixel mascot, is an original character drawn for this series.
+
+Product depicted
+- The terminal is a redrawn, simplified depiction of Claude Code (a product of Anthropic) for an unofficial tips series. Not affiliated with or endorsed by Anthropic. The /clear and /compact descriptions shown are paraphrased from the product's command list.

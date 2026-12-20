@@ -1,0 +1,685 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>A1 The backpack</title>
+<style>
+  html, body { margin: 0; padding: 0; background: #F2F0EA; overflow: hidden; }
+  canvas { display: block; }
+  svg.defs { position: absolute; width: 0; height: 0; }
+</style>
+</head>
+<body>
+<!-- Boil filters, after the user's boil-loop-icons engine: three drawings (seeds 11, 23, 37) on twos, fractal noise
+     displacement. Frequency and amplitude are scaled for props about 250 px tall on a 1080 px frame. -->
+<svg class="defs" aria-hidden="true">
+  <filter id="boil-0" x="-10%" y="-10%" width="120%" height="120%">
+    <feTurbulence type="fractalNoise" baseFrequency="0.022" numOctaves="2" seed="11" result="n"/>
+    <feDisplacementMap in="SourceGraphic" in2="n" scale="9" xChannelSelector="R" yChannelSelector="G"/>
+  </filter>
+  <filter id="boil-1" x="-10%" y="-10%" width="120%" height="120%">
+    <feTurbulence type="fractalNoise" baseFrequency="0.022" numOctaves="2" seed="23" result="n"/>
+    <feDisplacementMap in="SourceGraphic" in2="n" scale="9" xChannelSelector="R" yChannelSelector="G"/>
+  </filter>
+  <filter id="boil-2" x="-10%" y="-10%" width="120%" height="120%">
+    <feTurbulence type="fractalNoise" baseFrequency="0.022" numOctaves="2" seed="37" result="n"/>
+    <feDisplacementMap in="SourceGraphic" in2="n" scale="9" xChannelSelector="R" yChannelSelector="G"/>
+  </filter>
+</svg>
+<canvas id="c"></canvas>
+<script type="module">
+import { clamp, lerp, seg, TAU, monotone } from '/core/lib.js';
+
+// ---------------------------------------------------------------- frame and constants
+const W = 1080, H = 1920, FPS = 30, DUR = 15.0;
+const BEAT = 60 / 128;                       // 0.46875 s; 32 beats = 15.000 s
+const B = n => n * BEAT;
+const cv = document.getElementById('c');
+const k = innerWidth / W;                    // preview scale (1 when rendered at 1080x1920)
+cv.width = Math.round(W * k); cv.height = Math.round(H * k);
+const ctx = cv.getContext('2d');
+const pc = document.createElement('canvas'); // props layer (boiled)
+pc.width = cv.width; pc.height = cv.height;
+const px = pc.getContext('2d');
+
+const C = {
+  page: '#F2F0EA', ink: '#141414', g1: '#E2DFD7', g2: '#B8B4AA', g3: '#7A776F',
+  orange: '#FF5A00', orangeLite: '#FFD9C2', term: '#17171A', bar: '#1F1F23', line: '#33333A',
+  txt: '#E8E6E1', dim: '#8A8880', sel: '#2B2B31',
+  bit: '#5B6CFF', bitD: '#3E4BD1', bitL: '#9AA5FF', white: '#FFFFFF', propInk: '#141413', grey: '#D9D6CE',
+};
+const SANS = '"Inter", sans-serif', MONO = '"JetBrains Mono", monospace';
+
+// precise ease cubic-bezier(.7,0,.2,1)
+function bez(x1, y1, x2, y2) {
+  const cx = 3 * x1, bx = 3 * (x2 - x1) - cx, ax = 1 - cx - bx;
+  const cy = 3 * y1, by = 3 * (y2 - y1) - cy, ay = 1 - cy - by;
+  const X = t => ((ax * t + bx) * t + cx) * t, Y = t => ((ay * t + by) * t + cy) * t;
+  const dX = t => (3 * ax * t + 2 * bx) * t + cx;
+  return x => {
+    x = clamp(x); let t = x;
+    for (let i = 0; i < 8; i++) { const e = X(t) - x, d = dX(t); if (Math.abs(e) < 1e-6 || Math.abs(d) < 1e-6) break; t -= e / d; }
+    return Y(clamp(t));
+  };
+}
+const PE = bez(.7, 0, .2, 1);
+const snap = (t, a, d) => PE(seg(t, a, a + d));            // precise snap from a over d seconds
+const eoBack = (x, s = 1.6) => { x = clamp(x) - 1; return 1 + x * x * ((s + 1) * x + s); };
+
+// ---------------------------------------------------------------- timeline
+const T = {
+  sends: [B(4), B(6), B(8), B(10), B(11), B(12)],
+  collapse: B(13.5),
+  keys: [B(17.75), B(18.25), B(18.5), B(18.75), B(19), B(19.25)],   // / c l e a r
+  enter: B(20),
+  pop: B(21),
+  hop1: B(22), hop2: B(24),
+  newMsg: B(29),
+};
+const VO = { v1: 0.12, v2: 2.06, v3: 4.55, v4: B(15), v5: 10.08 };
+const WORDS = { // whisper word starts, first clamped to 0
+  v1: [0, .24, .52], v2: [0, .18, .5, .94, 1.28, 1.44, 1.74, 2.04], v4: [0, .34, .82, 1.24, 1.6],
+  v5: [0, .22, 1.04, 1.2, 1.52, 2.02],
+};
+
+// chat history: one pair at the start, six sends, cleared, one new pair (same as the first) = loop
+const P0 = { p: 'fix the navbar on mobile', r: 'Fixed. Updated Navbar.tsx' };
+const PAIRS = [
+  { ...P0, t: -99, die: T.enter },
+  { p: 'now add dark mode', r: 'Added a theme toggle', t: T.sends[0], die: T.enter },
+  { p: 'write tests for the api', r: '12 tests added, all pass', t: T.sends[1], die: T.enter },
+  { p: 'why is the build so slow?', r: 'Webpack cache is turned off', t: T.sends[2], die: T.enter },
+  { p: 'rename utils to helpers', r: 'Renamed in 9 files', t: T.sends[3], die: T.enter },
+  { p: 'draft the release notes', r: 'Draft ready', t: T.sends[4], die: T.enter },
+  { p: 'fix the login bug', r: 'Thinking…', t: T.sends[5], die: T.enter },
+  { ...P0, t: T.newMsg, die: 99 },
+];
+const TOKENS = [1240, 3960, 7850, 12900, 19600, 27400, 38100];
+const PACK = [1.0, 1.3, 1.62, 1.95, 2.3, 2.62, 3.0];   // backpack scale after each send
+
+// ---------------------------------------------------------------- layout (page coordinates)
+const M = 72, COLW = (W - 2 * M - 5 * 24) / 6;
+const WIN = { x: 60, y: 880, w: 960, h: 640, bar: 44 };
+const INPUT = { x: 24, y: 474, w: 912, h: 64 };          // window-local
+const ROWS_BOTTOM = 318, ROW_H = 34;
+const BITP = 10;                                         // Bit's pixel size (window-local)
+
+// ---------------------------------------------------------------- Bit: path along the input box
+// unwrapped x along the box; the box spans -60..1000 for wrapping (1060 px), so X(15) = X(0) + 1060
+const WRAP = 1060;
+const bitX = monotone([[0, 150], [B(4), 206], [B(8), 252], [B(12), 274], [T.collapse, 278], [T.pop, 278],
+  [T.hop1 + .1, 300], [T.hop2 + .35, 640], [12.1, 1000], [13.2, 1150], [15, 150 + WRAP]]);
+const wrapX = X => ((X + 60) % WRAP + WRAP) % WRAP - 60;
+const STRIDE = WRAP / 40;                                // whole number of steps per loop
+
+function packScale(t) {
+  if (t >= T.pop) {
+    const empty = .85, post = lerp(1.0, empty, eoBack(seg(t, T.pop, T.pop + .22), 2.4));
+    const s0 = t < T.newMsg + .32 ? post : lerp(empty, PACK[0], eoBack(seg(t, T.newMsg + .32, T.newMsg + .6)));
+    return t < T.newMsg + .32 ? lerp(PACK[6], empty, eoBack(seg(t, T.pop, T.pop + .22), 1.2)) : s0;
+  }
+  let s = PACK[0];
+  for (let i = 0; i < 6; i++) {
+    const land = T.sends[i] + .32;
+    if (t >= land) s = lerp(PACK[i], PACK[i + 1], eoBack(seg(t, land, land + .26), 2.2));
+  }
+  return s;
+}
+const weight = t => clamp((packScale(t) - 1) / 2);      // 0 light .. 1 full
+
+// Bit's body: squash factor, leg length, hop height, eye state
+function bitState(t) {
+  const X = bitX(t);
+  let sy = 1, leg = 2, hop = 0, eyes = 'fwd', mouth = '', sweat = false, collapsed = false;
+  const w = weight(t);
+  if (t < T.collapse) {
+    sy = 1 - .18 * w; leg = w > .55 ? 1 : 2;
+    if (w > .3) { eyes = 'up'; sweat = w > .6; mouth = w > .7 ? 'strain' : ''; }
+    for (const s of T.sends) if (t > s + .32 && t < s + .62) eyes = 'back';   // looks at each landing
+    const b = seg(t, T.collapse - .12, T.collapse);                          // buckle
+    sy *= 1 - .2 * b;
+  } else if (t < T.pop) {
+    collapsed = true; sy = .55; leg = 0; eyes = 'shut';
+    if (t > T.keys[0] - .3) eyes = 'down';                                   // peeks at the typing
+    if (t > T.enter && t < T.pop) { eyes = 'wide'; }
+  } else {
+    const a = seg(t, T.pop, T.pop + .12);
+    sy = lerp(.55, 1.22, a); leg = 3; eyes = 'happy';
+    const h1 = seg(t, T.hop1, T.hop1 + .44), h2 = seg(t, T.hop2, T.hop2 + .36);
+    if (t >= T.pop + .12) sy = lerp(1.22, 1, seg(t, T.pop + .12, T.pop + .3));
+    if (h1 > 0 && h1 < 1) { hop = Math.sin(Math.PI * h1) * 80; sy = h1 < .15 ? 1.2 : (h1 > .9 ? .82 : 1.06); }
+    if (h2 > 0 && h2 < 1) { hop = Math.sin(Math.PI * h2) * 56; sy = h2 < .15 ? 1.18 : (h2 > .9 ? .85 : 1.05); }
+    if (t > T.hop1 - .12 && t < T.hop1) { sy = .84; leg = 1; }               // anticipation crouch
+    if (t > T.hop2 - .1 && t < T.hop2) { sy = .86; leg = 1; }
+    if (t > T.hop2 + .36) leg = 2;
+    if (t > 12.4) eyes = 'fwd';
+  }
+  // blinks (deterministic)
+  for (const bt of [.9, 3.3, 12.9, 14.4]) if (t > bt && t < bt + .1 && !collapsed) eyes = 'shut';
+  return { X, sy, leg, hop, eyes, mouth, sweat, collapsed };
+}
+
+// sprite: 14 x 11 body rows; legs drawn separately
+const BODY = [
+  '......LL......',
+  '......DD......',
+  '....BBBBBB....',
+  '..BBLLBBBBBB..',
+  '.BBLBBBBBBBBB.',
+  '.BBBBBBBBBBBB.',
+  '.BBBBBBBBBBBB.',
+  '.BBBBBBBBBBBB.',
+  '.BBBBBBBBBBBB.',
+  '..BBBBBBBBBB..',
+  '...DDDDDDDD...',
+];
+const PAL = { B: C.bit, D: C.bitD, L: C.bitL, W: C.white, K: C.ink };
+function bodyGrid(eyes, mouth) {
+  const g = BODY.map(r => r.split(''));
+  const E = [[5, 6], [9, 10]];                              // eye columns (facing right)
+  for (const [a, b] of E) {
+    if (eyes === 'shut') { g[6][a] = 'K'; g[6][b] = 'K'; continue; }
+    if (eyes === 'happy') { g[5][a] = 'K'; g[5][b] = 'K'; g[6][a - 0] = 'B'; continue; }
+    g[5][a] = g[5][b] = g[6][a] = g[6][b] = 'W';
+    let pr = 6, pc_ = b;                                    // pupil row/col
+    if (eyes === 'up') { pr = 5; pc_ = b; }
+    if (eyes === 'back') { pr = 5; pc_ = a; }
+    if (eyes === 'down') { pr = 6; pc_ = a; }
+    if (eyes === 'wide') { g[4][a] = g[4][b] = 'W'; pr = 5; pc_ = b; }
+    g[pr][pc_] = 'K';
+  }
+  if (eyes === 'happy') { g[6][5] = 'B'; g[6][9] = 'B'; g[5][5] = 'K'; g[5][6] = 'K'; g[5][9] = 'K'; g[5][10] = 'K'; g[4][5] = 'B'; }
+  if (mouth === 'strain') { g[8][7] = 'K'; g[8][8] = 'K'; g[8][6] = 'K'; }
+  return g;
+}
+
+// ---------------------------------------------------------------- camera (window-local → page)
+const VC = { x: 480, y: 342 };                            // centre of the content area
+function camera(t) {
+  let z = 1, f = { x: VC.x, y: VC.y }, amt = 0;
+  const focusPack = () => ({ x: wrapX(bitX(t)) - 50, y: 330 });
+  for (let i = 0; i < 6; i++) z = Math.max(z, lerp(1, 1 + .037 * (i + 1), snap(t, T.sends[i], .28)));
+  if (t >= T.sends[0]) { const F = focusPack(); f = F; amt = (z - 1) / .22 * .85; }
+  if (t >= T.keys[0] - 1.29) {                             // beat 15: push to the caret
+    const a = snap(t, B(15), .45);
+    z = lerp(z, 1.45, a); const F = { x: 260, y: 480 };
+    f = { x: lerp(focusPack().x, F.x, a), y: lerp(focusPack().y, F.y, a) }; amt = lerp(amt, 1, a);
+  }
+  if (t >= T.enter) { const a = snap(t, T.enter, .2); z = lerp(1.45, 1, a); amt = lerp(1, 0, a); f = { x: 260, y: 480 }; }
+  z += .008 * Math.sin(TAU * t / DUR);                     // slow drift at rest, closes over the loop
+  let cx = lerp(VC.x, f.x, clamp(amt)), cy = lerp(VC.y, f.y, clamp(amt));
+  const hw = 480 / z, hh = 298 / z;
+  cx = clamp(cx, hw, 960 - hw); cy = clamp(cy, 44 + hh, 640 - hh);
+  return { z, cx, cy };
+}
+const camTo = (cam, x, y) => ({ x: WIN.x + VC.x + (x - cam.cx) * cam.z, y: WIN.y + VC.y + (y - cam.cy) * cam.z });
+
+// ---------------------------------------------------------------- text helpers
+const L = t => ctx.letterSpacing = t;
+function font(size, weight = 700, fam = SANS) { ctx.font = `${weight} ${size}px ${fam}`; }
+function wrapWords(text, size, weight, maxW) {
+  font(size, weight); L(`${(-.02 * size).toFixed(2)}px`);
+  const words = text.split(' '), lines = []; let cur = [];
+  for (const w of words) {
+    const test = [...cur, w].join(' ');
+    if (ctx.measureText(test).width > maxW && cur.length) { lines.push(cur); cur = [w]; } else cur.push(w);
+  }
+  if (cur.length) lines.push(cur);
+  return lines;
+}
+
+// caption blocks: statement (large) + note (small grey, below)
+const BLOCKS = [
+  { id: 'hook', t0: B(30), t1: 2.06 + DUR, size: 112, text: 'Claude getting slow?', note: 'Tip 01', noteAt: B(30),
+    words: [B(30), B(30.25), B(30.5)], pass: true },
+  { id: 's2', t0: 2.06, t1: B(15), size: 78, text: 'Every message carries the whole chat.', note: 'Old tasks, old files, all of it.', noteAt: 2.9,
+    words: WORDS.v2.slice(0, 6).map(w => VO.v2 + w).concat([VO.v2 + 1.44]) },
+  { id: 's3', t0: B(15), t1: 10.5, size: 92, text: 'Switching tasks? Type /clear', note: 'Chat history goes. Files stay.', noteAt: B(15),
+    words: [0, .34, .82, 1.24].map(w => VO.v4 + w) },
+  { id: 's4', t0: 10.5, t1: 13.96, size: 92, text: 'Same project. Empty backpack.', note: 'Full speed.', noteAt: VO.v5 + 1.46,
+    words: [10.5, 10.62, VO.v5 + 1.04, VO.v5 + 1.2] },
+];
+const BLOCK_Y = 600, BLOCK_CLIP = [584, 872];
+
+function drawBlock(b, t, out) {
+  // visible window, with the hook wrapping over the loop seam
+  let tt = t;
+  if (b.id === 'hook' && t < b.t0) tt = t + DUR;
+  if (tt < b.t0 || tt > b.t1) return;
+  const exitA = snap(tt, b.t1 - .2, .2);                   // block rises out of its clip
+  const lines = wrapWords(b.text, b.size, 800, W - 2 * M);
+  const lh = b.size * .98;
+  let wi = 0, y = BLOCK_Y + b.size * .86 - exitA * (lines.length * lh + 120);
+  ctx.save();
+  ctx.beginPath(); ctx.rect(0, BLOCK_CLIP[0], W, BLOCK_CLIP[1] - BLOCK_CLIP[0]); ctx.clip();
+  font(b.size, 800); L(`${(-.02 * b.size).toFixed(2)}px`); ctx.fillStyle = C.ink; ctx.textBaseline = 'alphabetic';
+  let x0 = M;
+  const first = ctx.measureText(lines[0][0]); x0 = M - first.actualBoundingBoxLeft * 0;   // flush left
+  let maxX = 0;
+  for (const line of lines) {
+    let x = x0;
+    for (const w of line) {
+      const wt = b.words[Math.min(wi, b.words.length - 1)] ?? b.t0;
+      const a = snap(tt, wt, .2);                          // clip-reveal: rises from below the baseline
+      const ww = ctx.measureText(w + ' ').width;
+      if (a > 0) {
+        ctx.save(); ctx.beginPath(); ctx.rect(x - 4, y - b.size, ww + 8, b.size * 1.22); ctx.clip();
+        ctx.fillText(w, x, y + (1 - a) * b.size * 1.05);
+        ctx.restore();
+      }
+      x += ww; wi++;
+      maxX = Math.max(maxX, x);
+    }
+    y += lh;
+  }
+  // note
+  const na = snap(tt, b.noteAt, .22);
+  const ny = y - lh + 62;
+  if (na > 0) {
+    font(30, 500); L('-0.3px'); ctx.fillStyle = C.g3;
+    ctx.save(); ctx.beginPath(); ctx.rect(M - 4, ny - 34, W, 46); ctx.clip();
+    ctx.fillText(b.note, M, ny + (1 - na) * 40); ctx.restore();
+  }
+  ctx.restore();
+  if (out && exitA === 0) {
+    out.push({ id: b.id, text: b.text, x0: M, y0: BLOCK_Y, x1: Math.min(maxX, W - M), y1: BLOCK_Y + lines.length * lh, pass: !!b.pass });
+    if (na > 0) out.push({ id: b.id + '-note', text: b.note, x0: M, y0: ny - 30, x1: W - M, y1: ny + 8, pass: !!b.pass });
+  }
+}
+
+// ---------------------------------------------------------------- props (bold cut-out, drawn into the boil layer)
+function packPath(g, ax, ay, u, fill) {
+  // ax, ay: bottom-right of the bag (page px); u: unit scale. Bag grows up and to the left.
+  const w = 60 * u, h = 70 * u, bulge = 8 * u * (0.6 + fill * .9);
+  g.beginPath();
+  g.moveTo(ax - w * .08, ay);
+  g.quadraticCurveTo(ax + bulge * .6, ay - h * .45, ax - w * .06, ay - h * .82);
+  g.quadraticCurveTo(ax - w * .5, ay - h * 1.12 - fill * 6 * u, ax - w * .95, ay - h * .8);
+  g.quadraticCurveTo(ax - w - bulge, ay - h * .42, ax - w * .9, ay);
+  g.closePath();
+}
+function drawPack(g, ax, ay, u, fill, t) {
+  u *= 1.2;
+  const lw = Math.max(4, 5.4 * Math.sqrt(u) * k);
+  const w = 60 * u, h = 70 * u;
+  g.lineJoin = 'round'; g.lineCap = 'round'; g.strokeStyle = C.propInk;
+  // top handle loop
+  g.lineWidth = lw * 1.1;
+  g.beginPath(); g.moveTo(ax - w * .64, ay - h * 1.0 - fill * 5 * u); g.bezierCurveTo(ax - w * .62, ay - h * 1.28, ax - w * .3, ay - h * 1.28, ax - w * .3, ay - h * 1.0 - fill * 5 * u); g.stroke();
+  // papers peeking out of the top once it's full
+  if (fill > .35) {
+    const n = Math.min(4, Math.floor(fill * 5));
+    for (let i = 0; i < n; i++) {
+      const cx = ax - w * (.22 + i * .19), cy = ay - h * (1.0 + .04 * Math.sin(i * 2.1)) - 10 * u;
+      g.save(); g.translate(cx, cy); g.rotate((-.4 + i * .27));
+      g.fillStyle = i % 2 ? C.page : C.orange; g.lineWidth = lw * .7;
+      g.beginPath(); g.roundRect(-8 * u, -12 * u, 16 * u, 20 * u, 2 * u); g.fill(); g.stroke();
+      g.restore();
+    }
+  }
+  // shoulder strap toward Bit (Bit covers its far end)
+  g.lineWidth = lw * 1.5;
+  g.beginPath(); g.moveTo(ax - w * .12, ay - h * .82); g.bezierCurveTo(ax + w * .25, ay - h * .95, ax + w * .45, ay - h * .6, ax + w * .4, ay - h * .3); g.stroke();
+  // body
+  packPath(g, ax, ay, u, fill);
+  g.fillStyle = C.orange; g.fill(); g.lineWidth = lw; g.stroke();
+  // flap: one seam across the top, bulging down
+  g.lineWidth = lw * .9;
+  g.beginPath(); g.moveTo(ax - w * .97, ay - h * .74); g.quadraticCurveTo(ax - w * .5, ay - h * .58, ax - w * .05, ay - h * .78); g.stroke();
+  // side pocket bulging out of the left side
+  g.beginPath(); g.roundRect(ax - w * 1.12, ay - h * .42, w * .5, h * .38, 9 * u);
+  g.fillStyle = C.orange; g.fill(); g.lineWidth = lw; g.stroke();
+  g.lineWidth = lw * .7;
+  g.beginPath(); g.moveTo(ax - w * 1.1, ay - h * .32); g.lineTo(ax - w * .64, ay - h * .32); g.stroke();
+  // compression strap across the body with one buckle
+  g.fillStyle = C.propInk;
+  g.beginPath(); g.moveTo(ax - w * .98, ay - h * .5); g.quadraticCurveTo(ax - w * .5, ay - h * .44, ax + w * .02, ay - h * .52);
+  g.lineTo(ax + w * .02, ay - h * .43); g.quadraticCurveTo(ax - w * .5, ay - h * .35, ax - w * .98, ay - h * .41); g.closePath(); g.fill();
+  g.fillStyle = C.grey; g.lineWidth = lw * .6;
+  g.beginPath(); g.roundRect(ax - w * .48 - 8 * u, ay - h * .5, 16 * u, 13 * u, 2 * u); g.fill(); g.stroke();
+  // highlight
+  g.strokeStyle = C.orangeLite; g.lineWidth = lw * 1.1;
+  g.beginPath(); g.moveTo(ax - w * .84, ay - h * .52); g.quadraticCurveTo(ax - w * .88, ay - h * .38, ax - w * .82, ay - h * .24); g.stroke();
+}
+function drawCard(g, x, y, s, rot, lw) {
+  g.save(); g.translate(x, y); g.rotate(rot);
+  g.fillStyle = C.orange; g.strokeStyle = C.propInk; g.lineWidth = lw; g.lineJoin = 'round';
+  g.beginPath(); g.roundRect(-s / 2, -s * .36, s, s * .72, s * .08); g.fill(); g.stroke();
+  g.lineWidth = lw * .7; g.lineCap = 'round';
+  for (let i = 0; i < 3; i++) { g.beginPath(); g.moveTo(-s * .32, -s * .14 + i * s * .14); g.lineTo(s * (i === 2 ? .05 : .3), -s * .14 + i * s * .14); g.stroke(); }
+  g.restore();
+}
+
+// ---------------------------------------------------------------- the terminal
+function pairY(t, i) {
+  // stack from the bottom: index among pairs alive and already sent
+  const alive = PAIRS.filter((p, j) => p.t <= t && t < p.die + .6);
+  const idx = alive.indexOf(PAIRS[i]);
+  if (idx < 0) return null;
+  // eased scroll: each newer pair pushes older ones up by 64
+  let off = 0;
+  for (let j = idx + 1; j < alive.length; j++) off += 64 * snap(t, alive[j].t, .2);
+  return ROWS_BOTTOM - 64 + 0 - off;
+}
+
+function drawTerminal(t, out) {
+  const cam = camera(t);
+  const frame = Math.round(t * FPS), drawing = Math.floor(frame / 2) % 3;
+  // window body
+  ctx.save();
+  ctx.shadowColor = 'rgba(20,20,20,.22)'; ctx.shadowBlur = 60; ctx.shadowOffsetY = 24;
+  ctx.fillStyle = C.term; ctx.beginPath(); ctx.roundRect(WIN.x, WIN.y, WIN.w, WIN.h, 22); ctx.fill();
+  ctx.restore();
+  // title bar (outside the camera)
+  ctx.save();
+  ctx.beginPath(); ctx.roundRect(WIN.x, WIN.y, WIN.w, WIN.h, 22); ctx.clip();
+  ctx.fillStyle = C.bar; ctx.fillRect(WIN.x, WIN.y, WIN.w, WIN.bar);
+  for (let i = 0; i < 3; i++) { ctx.fillStyle = '#3A3A40'; ctx.beginPath(); ctx.arc(WIN.x + 26 + i * 22, WIN.y + 22, 6.5, 0, TAU); ctx.fill(); }
+  font(17, 500, MONO); L('0px'); ctx.fillStyle = C.dim; ctx.textAlign = 'center';
+  ctx.fillText('~/shop-app  ·  claude', WIN.x + WIN.w / 2, WIN.y + 28); ctx.textAlign = 'left';
+  // content clip + camera
+  ctx.beginPath(); ctx.rect(WIN.x, WIN.y + WIN.bar, WIN.w, WIN.h - WIN.bar); ctx.clip();
+  ctx.save();
+  ctx.translate(WIN.x + VC.x, WIN.y + VC.y); ctx.scale(cam.z, cam.z); ctx.translate(-cam.cx, -cam.cy);
+
+  // ---- chat rows
+  font(21, 500, MONO); L('0px');
+  const flashOn = T.sends.find(s => t >= s && t < s + .26);
+  PAIRS.forEach((p, i) => {
+    if (t < p.t) return;
+    const y = pairY(t, i); if (y == null) return;
+    // knife cut on Enter: nearest (lowest) first
+    const order = PAIRS.filter(q => q.t <= T.enter && q.die === T.enter).length - 1 - i;
+    const kt = p.die + Math.max(0, order) * .05;
+    const knife = clamp((t - kt) / .1), coll = snap(t, kt + .1, .12);
+    if (coll >= 1) return;
+    const rows = [{ s: '> ', text: p.p, col: C.txt, at: p.t }, { s: '● ', text: p.r, col: '#A9A7A0', at: p.t + .18 }];
+    rows.forEach((r, j) => {
+      if (t < r.at) return;
+      const ry = y + j * ROW_H;
+      const rev = snap(t, r.at, .16);
+      ctx.save();
+      ctx.translate(0, ry + 10); ctx.scale(1, 1 - coll); ctx.translate(0, -(ry + 10));
+      ctx.beginPath(); ctx.rect(24, ry - 14, 900 * rev, ROW_H); ctx.clip();
+      const re = flashOn !== undefined && p.t < flashOn;                     // re-sent this turn
+      if (re) { ctx.fillStyle = 'rgba(255,90,0,.16)'; ctx.fillRect(24, ry - 12, 880, ROW_H - 4); ctx.fillStyle = C.orange; ctx.fillRect(24, ry - 12, 4, ROW_H - 4); }
+      ctx.fillStyle = j === 0 ? C.dim : (p.r === 'Thinking…' ? C.dim : '#7FB685');
+      ctx.fillText(r.s, 40, ry + 10);
+      ctx.fillStyle = re ? C.orange : r.col;
+      ctx.fillText(r.text, 40 + ctx.measureText(r.s).width, ry + 10);
+      ctx.restore();
+      if (knife > 0 && coll < 1) {
+        ctx.strokeStyle = C.txt; ctx.lineWidth = 2 / cam.z;
+        ctx.beginPath(); ctx.moveTo(24, ry + 2); ctx.lineTo(24 + 880 * knife, ry + 2); ctx.stroke();
+      }
+      if (out) out.push({ id: `row${i}${j}`, text: r.text, x0: 0, y0: 0, x1: 1, y1: 1, pass: true });
+    });
+  });
+
+  // ---- input box, hint / suggestions
+  ctx.strokeStyle = '#4A4A52'; ctx.lineWidth = 1.6; ctx.beginPath(); ctx.roundRect(INPUT.x, INPUT.y, INPUT.w, INPUT.h, 10); ctx.stroke();
+  font(23, 500, MONO); ctx.fillStyle = C.dim; ctx.fillText('>', INPUT.x + 20, INPUT.y + 40);
+  const typed = '/clear'.slice(0, T.keys.filter(kt => t >= kt).length);
+  const shown = t < T.enter ? typed : '';
+  ctx.fillStyle = C.txt; ctx.fillText(shown, INPUT.x + 48, INPUT.y + 40);
+  const caretX = INPUT.x + 48 + ctx.measureText(shown).width + 2;
+  const typing = t > T.keys[0] - .2 && t < T.enter + .2;
+  if (typing || (Math.floor(t / .5) % 2 === 0)) { ctx.fillStyle = C.txt; ctx.fillRect(caretX, INPUT.y + 20, 12, 27); }
+  font(17, 500, MONO);
+  if (t >= T.keys[0] && t < T.enter) {
+    const sy = INPUT.y + INPUT.h + 30;
+    ctx.fillStyle = C.sel; ctx.fillRect(INPUT.x, sy - 21, INPUT.w, 30);
+    ctx.fillStyle = C.txt; ctx.fillText('/clear', INPUT.x + 18, sy);
+    ctx.fillStyle = '#C9C7C0'; ctx.fillText('Clear conversation history and free up context', INPUT.x + 150, sy);
+    ctx.fillStyle = C.dim; ctx.fillText('/compact', INPUT.x + 18, sy + 32);
+    ctx.fillText('Clear conversation history but keep a summary in context', INPUT.x + 150, sy + 32);
+    if (out) out.push({ id: 'suggest', text: '/clear', x0: 0, y0: 0, x1: 1, y1: 1, pass: true });
+  } else {
+    ctx.fillStyle = '#5E5D58'; ctx.fillText('? for shortcuts', INPUT.x + 18, INPUT.y + INPUT.h + 30);
+  }
+  ctx.restore();   // camera
+
+  // ---- props into the boil layer, in page coordinates
+  px.setTransform(k, 0, 0, k, 0, 0);
+  px.clearRect(0, 0, W, H);
+  const st = bitState(t);
+  const bx = wrapX(st.X);
+  for (const copy of [0, -WRAP, WRAP]) {
+    const lx = bx + copy; if (lx < -200 || lx > 1160) continue;
+    const footY = INPUT.y - st.hop;
+    const bodyH = (BODY.length * st.sy + st.leg) * BITP;
+    const fill = weight(t);
+    let u = packScale(t) * cam.z;
+    // pack sits on Bit's back (left of Bit, which faces right); when collapsed it lies on top of Bit
+    let ax = lx - 44, ay = footY - BITP * (st.leg + 1);
+    if (st.collapsed) { ax = lx + 86; ay = footY - bodyH + 30; }
+    const P = camTo(cam, ax, ay);
+    drawPack(px, P.x, P.y, u, fill, t);
+  }
+  // flying cards: one per send, size grows with the history
+  T.sends.forEach((s, i) => {
+    const a = seg(t, s + .02, s + .32); if (a <= 0 || a >= 1) return;
+    const e = a < .5 ? 4 * a * a * a : 1 - Math.pow(-2 * a + 2, 3) / 2;
+    const from = { x: 360, y: ROWS_BOTTOM - 30 };
+    const toX = wrapX(bitX(s + .32)) - 44 - 36 * PACK[i], toY = INPUT.y - 30 - 84 * PACK[i];
+    const x = lerp(from.x, toX, e), y = lerp(from.y, toY, e) - Math.sin(Math.PI * e) * 90;
+    const P = camTo(cam, x, y);
+    drawCard(px, P.x, P.y, (34 + 12 * i) * cam.z * (1 - .35 * e), (e - .5) * 1.6 + i, 4 * Math.sqrt(cam.z));
+  });
+  { // the new task's card at the end of the loop
+    const s = T.newMsg, a = seg(t, s + .02, s + .32);
+    if (a > 0 && a < 1) {
+      const e = a < .5 ? 4 * a * a * a : 1 - Math.pow(-2 * a + 2, 3) / 2;
+      const toX = wrapX(bitX(s + .32)) - 64, toY = INPUT.y - 100;
+      const x = lerp(360, toX, e), y = lerp(ROWS_BOTTOM - 30, toY, e) - Math.sin(Math.PI * e) * 90;
+      const P = camTo(cam, x, y);
+      drawCard(px, P.x, P.y, 34 * cam.z * (1 - .35 * e), (e - .5) * 1.6, 4);
+    }
+  }
+  // burst of cards when the pack pops
+  if (t >= T.pop && t < T.pop + .9) {
+    const a = (t - T.pop) / .9;
+    for (let i = 0; i < 7; i++) {
+      const ang = -Math.PI / 2 + (i - 3) * .42;
+      const v = 520 + (i % 3) * 120;
+      const x0 = wrapX(bitX(T.pop)) - 60, y0 = INPUT.y - 120;
+      const x = x0 + Math.cos(ang) * v * a * .9, y = y0 + Math.sin(ang) * v * a + 900 * a * a;
+      const P = camTo(cam, x, y);
+      drawCard(px, P.x, P.y, (30 + (i % 3) * 8) * cam.z, a * (4 + i) + i, 4);
+    }
+  }
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.filter = `url(#boil-${drawing})`;
+  ctx.drawImage(pc, 0, 0);
+  ctx.restore();
+
+  // ---- Bit (pixel sprite, crisp, above its pack)
+  ctx.save();
+  ctx.translate(WIN.x + VC.x, WIN.y + VC.y); ctx.scale(cam.z, cam.z); ctx.translate(-cam.cx, -cam.cy);
+  for (const copy of [0, -WRAP, WRAP]) drawBit(st, bx + copy, t);
+  // dust on collapse and landings
+  const dustAt = [T.collapse, T.hop1 + .44, T.hop2 + .36];
+  for (const d of dustAt) {
+    const a = seg(t, d, d + .3); if (a <= 0 || a >= 1) continue;
+    const st2 = Math.floor(a * 6) / 6;                    // stepped
+    ctx.fillStyle = C.g2;
+    for (let i = 0; i < 4; i++) {
+      const sx = bx + (i < 2 ? -1 : 1) * (40 + st2 * 60 + i % 2 * 14);
+      ctx.fillRect(Math.round(sx / 4) * 4, INPUT.y - 8 - st2 * 18 - (i % 2) * 8, BITP, BITP);
+    }
+  }
+  ctx.restore();
+
+  // ---- key HUD (top right of the window)
+  if (t >= T.keys[0] && t < T.enter + .5) {
+    const keys = ['/', 'c', 'l', 'e', 'a', 'r'].filter((_, i) => t >= T.keys[i]);
+    if (t >= T.enter) keys.push('⏎');
+    font(22, 600, MONO);
+    const s = keys.join(' '), wv = ctx.measureText(s).width + 36;
+    const hx = WIN.x + WIN.w - 24 - wv, hy = WIN.y + WIN.bar + 20;
+    ctx.fillStyle = 'rgba(242,240,234,.94)'; ctx.beginPath(); ctx.roundRect(hx, hy, wv, 44, 22); ctx.fill();
+    ctx.fillStyle = C.ink; ctx.fillText(s, hx + 18, hy + 30);
+    if (out) out.push({ id: 'keys', text: s, x0: 0, y0: 0, x1: 1, y1: 1, pass: true });
+  }
+  ctx.restore();   // window clip
+}
+
+function drawBit(st, x, t) {
+  if (x < -80 || x > 1040) return;
+  const g = bodyGrid(st.eyes, st.mouth);
+  const rowsN = Math.max(5, Math.round(g.length * st.sy));
+  const colsN = Math.round(14 * clamp(1 / Math.sqrt(st.sy), .9, 1.35) / 2) * 2;
+  const P = BITP;
+  const footY = INPUT.y - st.hop;
+  const totalH = (rowsN + st.leg) * P;
+  const left = Math.round((x - colsN * P / 2) / (P / 2)) * (P / 2);
+  const top = Math.round((footY - totalH) / (P / 2)) * (P / 2);
+  for (let r = 0; r < rowsN; r++) {
+    const sr = Math.min(g.length - 1, Math.floor((r + .5) / rowsN * g.length));
+    for (let c = 0; c < colsN; c++) {
+      const sc = Math.min(13, Math.floor((c + .5) / colsN * 14));
+      const ch = g[sr][sc]; if (ch === '.') continue;
+      ctx.fillStyle = PAL[ch];
+      ctx.fillRect(left + c * P, top + r * P, P + .5, P + .5);
+    }
+  }
+  // legs (stepped walk by distance)
+  if (st.leg > 0) {
+    const phase = Math.floor(st.X / STRIDE) % 2;
+    const lc = Math.round(3 * colsN / 14), rc = Math.round(9 * colsN / 14);
+    const legs = [[lc, phase ? 0 : 1], [rc, phase ? 1 : 0]];   // [col, lifted]
+    for (const [c0, lifted] of legs) {
+      const len = st.leg - (lifted && st.hop === 0 && !st.collapsed ? 1 : 0);
+      const shift = lifted ? 1 : 0;
+      for (let r = 0; r < Math.max(1, len); r++) {
+        ctx.fillStyle = r === len - 1 ? C.bitD : C.bit;
+        ctx.fillRect(left + (c0 + shift) * P, top + (rowsN + r) * P, P * 2 + .5, P + .5);
+      }
+    }
+  }
+  if (st.sweat) {   // pixel sweat drop, stepped
+    const a = Math.floor(((t * 3) % 1) * 4) / 4;
+    ctx.fillStyle = '#9FD3FF';
+    ctx.fillRect(left + colsN * P + 4, top + P * (2 + a * 4), P, P * 1.5);
+  }
+}
+
+// ---------------------------------------------------------------- Swiss page
+function tokensAt(t) {
+  if (t >= T.enter) {
+    if (t < T.newMsg + .32) return { v: 0, from: TOKENS[6], at: T.enter };
+    return { v: TOKENS[0], from: 0, at: T.newMsg + .32 };
+  }
+  let v = TOKENS[0], from = TOKENS[0], at = -1;
+  for (let i = 0; i < 6; i++) if (t >= T.sends[i] + .32) { from = TOKENS[i]; v = TOKENS[i + 1]; at = T.sends[i] + .32; }
+  return { v, from, at };
+}
+function drawPage(t, out) {
+  ctx.fillStyle = C.page; ctx.fillRect(0, 0, W, H);
+  // column guides
+  ctx.fillStyle = C.g1;
+  for (let i = 0; i <= 6; i++) {
+    const x = M + i * (COLW + 24) - (i === 6 ? 24 : 0);
+    ctx.fillRect(Math.round(x), 220, 1, 1500);
+    if (i > 0 && i < 6) ctx.fillRect(Math.round(x - 24), 220, 1, 1500);
+  }
+  // notes row
+  ctx.fillStyle = C.ink; ctx.fillRect(M, 236, W - 2 * M, 2);
+  font(21, 600); L('0px'); ctx.textBaseline = 'alphabetic';
+  ctx.fillText('Claude Code in 15s', M, 268);
+  ctx.textAlign = 'right'; ctx.fillText('Series A · Tokens', W - M, 268); ctx.textAlign = 'left';
+  // giant numeral, optically flush left
+  font(372, 800); L('-14px');
+  const m = ctx.measureText('01');
+  ctx.fillText('01', M - m.actualBoundingBoxLeft * -1 - (m.actualBoundingBoxLeft < 0 ? 0 : m.actualBoundingBoxLeft), 552);
+  // technical note: tokens re-sent this turn
+  const nx = M + 3 * (COLW + 24);
+  ctx.fillStyle = C.ink; ctx.fillRect(nx, 318, W - M - nx, 1);
+  font(21, 500); L('0px'); ctx.fillStyle = C.g3;
+  ctx.fillText('Re-sent with', nx, 352); ctx.fillText('every message', nx, 378);
+  const tk = tokensAt(t);
+  const a = snap(t, tk.at, .3);
+  font(76, 800); L('-2px'); ctx.fillStyle = C.ink;
+  const fmt = n => Math.round(n).toLocaleString('en-US');
+  const ty = 478;
+  // knife cut through the number on Enter, then 0 rises in
+  ctx.save(); ctx.beginPath(); ctx.rect(nx - 6, ty - 76, W - nx, 96); ctx.clip();
+  if (t >= T.enter && t < T.newMsg + .32) {
+    const kn = clamp((t - T.enter) / .12), col = snap(t, T.enter + .12, .14);
+    if (col < 1) {
+      ctx.save(); ctx.translate(0, ty - 28); ctx.scale(1, 1 - col); ctx.translate(0, -(ty - 28));
+      ctx.fillText(fmt(TOKENS[6]), nx, ty); ctx.restore();
+      ctx.fillStyle = C.ink; ctx.fillRect(nx, ty - 29, (W - M - nx) * kn, 3);
+    }
+    const r = snap(t, T.enter + .3, .2);
+    if (r > 0) { ctx.fillStyle = C.ink; ctx.fillText('0', nx, ty + (1 - r) * 90); }
+  } else {
+    ctx.fillText(fmt(lerp(tk.from, tk.v, a)), nx, ty);
+  }
+  ctx.restore();
+  font(21, 500); L('0px'); ctx.fillStyle = C.g3; ctx.fillText('tokens', nx, ty + 40);
+  if (out) {
+    out.push({ id: 'notes', text: 'Claude Code in 15s · Series A · Tokens', x0: M, y0: 246, x1: W - M, y1: 274 });
+    out.push({ id: 'numeral', text: '01', x0: M, y0: 280, x1: M + 460, y1: 552 });
+    out.push({ id: 'tok-label', text: 'Re-sent with every message', x0: nx, y0: 334, x1: W - M, y1: 384 });
+    out.push({ id: 'tok', text: 'tokens', x0: nx, y0: 400, x1: W - M, y1: 520, pass: true });
+  }
+  for (const b of BLOCKS) drawBlock(b, t, out);
+}
+
+// ---------------------------------------------------------------- render, events, texts
+window.DUR = DUR;
+window.render = t => {
+  t = ((t % DUR) + DUR) % DUR;
+  ctx.setTransform(k, 0, 0, k, 0, 0);
+  ctx.imageSmoothingEnabled = false;
+  drawPage(t);
+  drawTerminal(t);
+};
+window.TEXTS = t => { const out = []; ctx.setTransform(k, 0, 0, k, 0, 0); drawPage(t, out); drawTerminal(t, out); return out; };
+
+// sound events
+const EV = [];
+const ev = (t, type, extra = {}) => EV.push({ t: +t.toFixed(4), type, ...extra });
+T.sends.forEach((s, i) => { ev(s, 'send', { i }); ev(s + .02, 'flash', { i }); ev(s + .32, 'land', { i }); });
+ev(T.collapse, 'collapse');
+T.keys.forEach((s, i) => ev(s, 'key', { i }));
+ev(T.enter, 'enter');
+PAIRS.filter(p => p.die === T.enter).forEach((p, i, arr) => ev(T.enter + (arr.length - 1 - i) * .05 + .1, 'rowcut', { i }));
+ev(T.enter, 'knifeNum');
+ev(T.pop, 'pop');
+ev(T.hop1, 'jump'); ev(T.hop1 + .44, 'landBit');
+ev(T.hop2, 'jump', { n: 2 }); ev(T.hop2 + .36, 'landBit');
+ev(T.newMsg, 'send', { i: -1 }); ev(T.newMsg + .32, 'land', { i: -1 });
+for (const b of BLOCKS) for (const w of b.words) ev(((w % DUR) + DUR) % DUR, 'word');
+// Bit's steps: whenever the stepped leg phase changes while walking
+{ let prev = null;
+  for (let f = 0; f < DUR * FPS; f++) {
+    const t = f / FPS, st = bitState(t);
+    const ph = st.leg > 0 && st.hop === 0 && !st.collapsed ? Math.floor(st.X / STRIDE) % 2 : null;
+    if (ph !== null && prev !== null && ph !== prev) ev(t, 'step', { heavy: +weight(t).toFixed(2) });
+    prev = ph;
+  } }
+EV.sort((a, b) => a.t - b.t);
+window.EV = EV;
+window.VO = VO;
+
+// fonts
+const faces = [new FontFace('Inter', 'url(fonts/Inter.ttf)', { weight: '100 900' }),
+               new FontFace('JetBrains Mono', 'url(fonts/JetBrainsMono.ttf)', { weight: '100 800' })];
+Promise.all(faces.map(f => f.load())).then(fs => {
+  fs.forEach(f => document.fonts.add(f));
+  return Promise.all(['500', '600', '700', '800'].map(w => document.fonts.load(`${w} 40px Inter`)).concat(
+    ['500', '600'].map(w => document.fonts.load(`${w} 20px "JetBrains Mono"`))));
+}).then(() => {
+  // ?play=1 previews in a browser; the render tools call render(t) themselves
+  if (new URLSearchParams(location.search).has('play')) {
+    const t0 = performance.now(); const tick = () => { window.render(((performance.now() - t0) / 1000) % DUR); requestAnimationFrame(tick); }; tick();
+  }
+  window.render(0);
+  window.READY = true;
+});
+</script>
+</body>
+</html>
